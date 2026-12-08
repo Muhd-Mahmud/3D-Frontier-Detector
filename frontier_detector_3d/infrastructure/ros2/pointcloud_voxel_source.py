@@ -1,105 +1,191 @@
-"""ROS 2 voxel grid source backed by two PointCloud2 topics.
+"""Validated full-snapshot input from PointCloud2 or OctoMap MarkerArray pairs.
 
-`octomap_server` publishes:
-  - /octomap_point_cloud_centers   (PointCloud2)  — occupied cell centers
-  - /free_cells_centers            (PointCloud2)  — free cell centers
-                                                     (only if publish_free_space:=true)
-
-We subscribe to both, on every pair-update we rebuild a SparseVoxelGrid
-from the latest occupied + free clouds. UNKNOWN is implicit (any voxel
-not present in either cloud).
-
-The voxel resolution is taken from a parameter; this should match what
-octomap_server is using. Origin is fixed at (0,0,0) — the world-frame
-origin in your sim — but voxel indexing handles arbitrary world points.
+Both streams must use the configured frame and nearly matching timestamps.
+No TF transformation or probabilistic mapping is performed here. Marker mode
+expands coarse, axis-aligned OctoMap cubes onto the configured uniform grid.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
+import math
 import threading
-from typing import List, Optional, Tuple
+import time
 
 import numpy as np
-from rclpy.node import Node
-from rclpy.qos import QoSDurabilityPolicy, QoSHistoryPolicy, QoSProfile, QoSReliabilityPolicy
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import PointCloud2
 from sensor_msgs_py import point_cloud2
+from visualization_msgs.msg import Marker, MarkerArray
 
 from ...application import IVoxelGridSource
 from ...domain import SparseVoxelGrid
 
 
-class PointCloudVoxelGridSource(IVoxelGridSource):
-    """IVoxelGridSource backed by occupied + free PointCloud2 topics."""
+@dataclass
+class Snapshot:
+    points: list
+    stamp_ns: int
+    received_at: float
 
-    def __init__(
-        self,
-        node: Node,
-        occupied_topic: str,
-        free_topic: str,
-        resolution: float,
-        origin: Tuple[float, float, float] = (0.0, 0.0, 0.0),
-    ) -> None:
+
+def marker_points(message, resolution, origin, frame_id, max_voxels):
+    """Decode one complete OctoMap marker snapshot, preserving leaf volume.
+
+    This is not a general incremental RViz marker consumer. Only untransformed,
+    axis-aligned CUBE_LIST markers on the target grid are supported.
+    """
+    points = []
+    stamps = set()
+    for marker in message.markers:
+        if marker.action == Marker.DELETEALL:
+            points.clear()
+            stamps.clear()
+            continue
+        if marker.header.frame_id != frame_id:
+            raise ValueError(f"expected frame '{frame_id}', got '{marker.header.frame_id}'")
+        stamps.add(marker.header.stamp.sec * 10**9 + marker.header.stamp.nanosec)
+        if marker.action == Marker.DELETE:
+            continue  # preserve timestamp even when every depth is empty
+        if marker.action != Marker.ADD or marker.type != Marker.CUBE_LIST:
+            raise ValueError("marker input must be a full OctoMap CUBE_LIST snapshot")
+        pose = marker.pose
+        values = (pose.position.x, pose.position.y, pose.position.z,
+                  pose.orientation.x, pose.orientation.y, pose.orientation.z,
+                  pose.orientation.w)
+        if not all(math.isfinite(v) for v in values):
+            raise ValueError("marker pose must be finite")
+        if any(abs(v) > 1e-8 for v in values[:6]) or not math.isclose(abs(values[6]), 1.0):
+            raise ValueError("marker pose must be identity; transform into the map frame first")
+        if not marker.points:
+            continue
+        counts = []
+        for size in (marker.scale.x, marker.scale.y, marker.scale.z):
+            ratio = size / resolution
+            if not math.isfinite(ratio) or ratio < 1 or not math.isclose(ratio, round(ratio), abs_tol=1e-5):
+                raise ValueError("marker size must be an integer multiple of resolution")
+            counts.append(round(ratio))
+        nx, ny, nz = counts
+        if len(points) + len(marker.points) * nx * ny * nz > max_voxels:
+            raise ValueError(f"expanded snapshot exceeds max_input_voxels={max_voxels}")
+        for center in marker.points:
+            starts = []
+            for value, count, offset in zip((center.x, center.y, center.z), counts, origin):
+                lower = (value - offset) / resolution - count / 2
+                if not math.isfinite(lower) or not math.isclose(lower, round(lower), abs_tol=1e-4):
+                    raise ValueError("marker cube boundaries do not align with resolution/origin")
+                starts.append(round(lower))
+            for i in range(starts[0], starts[0] + nx):
+                for j in range(starts[1], starts[1] + ny):
+                    for k in range(starts[2], starts[2] + nz):
+                        points.append(tuple(o + (v + 0.5) * resolution
+                                            for o, v in zip(origin, (i, j, k))))
+    if len(stamps) > 1:
+        raise ValueError("all markers in a snapshot must have the same timestamp")
+    return points, next(iter(stamps), 0)
+
+
+class PointCloudVoxelGridSource(IVoxelGridSource):
+    """Two full snapshots; occupied cells win overlap conflicts.
+
+    BEST_EFFORT accepts reliable and best-effort publishers. Marker mode uses
+    RELIABLE + TRANSIENT_LOCAL for stock octomap_server's latched snapshots.
+    A monotonic receipt timeout also works when simulation time is paused.
+    """
+
+    def __init__(self, node, occupied_topic, free_topic, resolution,
+                 origin=(0.0, 0.0, 0.0), frame_id="map", input_mode="pointcloud",
+                 stale_after_sec=3.0, max_stamp_skew_sec=0.25,
+                 max_input_voxels=500000, clock=time.monotonic):
+        SparseVoxelGrid(resolution, origin)  # validate before subscribing
+        if input_mode not in ("pointcloud", "markers"):
+            raise ValueError("input_mode must be 'pointcloud' or 'markers'")
+        if not frame_id:
+            raise ValueError("frame_id must not be empty")
+        if any(not math.isfinite(v) or v < 0 for v in (stale_after_sec, max_stamp_skew_sec)):
+            raise ValueError("timeouts must be finite and nonnegative")
+        if max_input_voxels < 1:
+            raise ValueError("max_input_voxels must be positive")
         self._node = node
         self._resolution = resolution
         self._origin = origin
-
-        self._occupied_points: List[Tuple[float, float, float]] = []
-        self._free_points: List[Tuple[float, float, float]] = []
+        self._frame_id = frame_id
+        self._input_mode = input_mode
+        self._stale_after = stale_after_sec
+        self._max_skew_ns = max_stamp_skew_sec * 10**9
+        self._max_voxels = max_input_voxels
+        self._clock = clock
+        self._snapshots = {"occupied": None, "free": None}
         self._lock = threading.Lock()
-        self._frame_id: Optional[str] = None
-
-        # OctoMap publishers default to BEST_EFFORT + VOLATILE; match that.
+        self.status = "waiting for both map streams"
+        latched = input_mode == "markers"
         qos = QoSProfile(
-            history=QoSHistoryPolicy.KEEP_LAST,
             depth=1,
-            reliability=QoSReliabilityPolicy.RELIABLE,
-            durability=QoSDurabilityPolicy.VOLATILE,
+            reliability=ReliabilityPolicy.RELIABLE if latched else ReliabilityPolicy.BEST_EFFORT,
+            durability=DurabilityPolicy.TRANSIENT_LOCAL if latched else DurabilityPolicy.VOLATILE,
         )
-
-        self._occ_sub = node.create_subscription(
-            PointCloud2, occupied_topic, self._on_occupied, qos)
-        self._free_sub = node.create_subscription(
-            PointCloud2, free_topic, self._on_free, qos)
-
+        message_type = MarkerArray if latched else PointCloud2
+        self._occ_sub = node.create_subscription(message_type, occupied_topic, self._on_occupied, qos)
+        self._free_sub = node.create_subscription(message_type, free_topic, self._on_free, qos)
         node.get_logger().info(
-            f"PointCloudVoxelGridSource: occupied='{occupied_topic}', "
-            f"free='{free_topic}', res={resolution}m"
-        )
+            f"Map input ({input_mode}): occupied='{occupied_topic}', free='{free_topic}', "
+            f"frame='{frame_id}', resolution={resolution}m")
 
-    # ------------------------------------------------------------------ callbacks
-    def _on_occupied(self, msg: PointCloud2) -> None:
-        pts = self._read_points(msg)
-        with self._lock:
-            self._occupied_points = pts
-            self._frame_id = msg.header.frame_id
+    def _on_occupied(self, msg):
+        self._receive("occupied", msg)
 
-    def _on_free(self, msg: PointCloud2) -> None:
-        pts = self._read_points(msg)
+    def _on_free(self, msg):
+        self._receive("free", msg)
+
+    def _receive(self, kind, message):
+        try:
+            if self._input_mode == "markers":
+                points, stamp = marker_points(message, self._resolution, self._origin,
+                                              self._frame_id, self._max_voxels)
+            else:
+                if message.header.frame_id != self._frame_id:
+                    raise ValueError(f"expected frame '{self._frame_id}', got '{message.header.frame_id}'")
+                if message.width * message.height > self._max_voxels:
+                    raise ValueError(f"snapshot exceeds max_input_voxels={self._max_voxels}")
+                points = self._read_points(message)
+                stamp = message.header.stamp.sec * 10**9 + message.header.stamp.nanosec
+            snapshot = Snapshot(points, stamp, self._clock())
+        except (ValueError, AssertionError, TypeError, IndexError, KeyError) as exc:
+            with self._lock:
+                self._snapshots[kind] = None
+            self._node.get_logger().warning(f"Rejected {kind} input: {exc}", throttle_duration_sec=5.0)
+            return
         with self._lock:
-            self._free_points = pts
-            if self._frame_id is None:
-                self._frame_id = msg.header.frame_id
+            self._snapshots[kind] = snapshot
 
     @staticmethod
-    def _read_points(msg: PointCloud2) -> List[Tuple[float, float, float]]:
-        # `read_points` returns a numpy structured array; we just want xyz.
-        arr = point_cloud2.read_points_numpy(msg, field_names=("x", "y", "z"), skip_nans=True)
+    def _read_points(msg):
+        arr = point_cloud2.read_points_numpy(msg, field_names=("x", "y", "z"), skip_nans=False)
         if arr.size == 0:
             return []
-        return [tuple(row) for row in np.asarray(arr, dtype=np.float64)]
+        arr = np.asarray(arr, dtype=np.float64).reshape(-1, 3)
+        if not np.isfinite(arr).all():
+            raise ValueError("voxel centers must be finite (NaN/Inf found)")
+        return [tuple(row) for row in arr]
 
-    # ------------------------------------------------------------------ port impl
-    def get_latest(self) -> Optional[SparseVoxelGrid]:
+    def get_latest(self):
         with self._lock:
-            occ = list(self._occupied_points)
-            free = list(self._free_points)
-        if not occ and not free:
+            occupied, free = self._snapshots["occupied"], self._snapshots["free"]
+        if occupied is None or free is None:
+            self.status = "waiting for both valid map streams"
             return None
-        grid = SparseVoxelGrid(resolution=self._resolution, origin=self._origin)
-        grid.add_occupied_points(occ)
-        grid.add_free_points(free)
+        if self._stale_after and any(self._clock() - s.received_at > self._stale_after
+                                     for s in (occupied, free)):
+            self.status = "map input stale; goals withdrawn"
+            return None
+        if abs(occupied.stamp_ns - free.stamp_ns) > self._max_skew_ns:
+            self.status = "map timestamps do not match; goals withdrawn"
+            return None
+        grid = SparseVoxelGrid(self._resolution, self._origin)
+        grid.add_free_points(free.points)
+        grid.add_occupied_points(occupied.points)
+        self.status = "ready"
         return grid
 
     @property
-    def frame_id(self) -> Optional[str]:
+    def frame_id(self):
         return self._frame_id

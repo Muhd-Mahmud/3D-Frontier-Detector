@@ -26,7 +26,8 @@ from .voxel_grid import SparseVoxelGrid
 def find_frontier_voxels(grid: SparseVoxelGrid) -> List[FrontierVoxel]:
     """Return every FREE voxel in `grid` that touches at least one UNKNOWN cell.
 
-    Complexity: O(F) where F = number of FREE voxels (each checks 6 neighbors).
+    Complexity: O(K + F), where K is stored cells and F is free cells.
+    The grid's free iterator scans all K entries; each free cell checks 6 faces.
     """
     result: List[FrontierVoxel] = []
     for coord in grid.free_voxels():
@@ -49,6 +50,8 @@ def cluster_frontiers(
     `grid` is needed only to compute world-frame centroids; if omitted,
     centroids will be in voxel-index space (useful for unit tests).
     """
+    if min_cluster_size < 1:
+        raise ValueError("min_cluster_size must be >= 1")
     if not frontier_voxels:
         return []
 
@@ -57,7 +60,8 @@ def cluster_frontiers(
     clusters: List[FrontierCluster] = []
     next_id = 0
 
-    for seed_coord in by_coord:
+    # Stable IDs and tie-breaking for identical snapshots in different orders.
+    for seed_coord in sorted(by_coord, key=lambda c: (c.i, c.j, c.k)):
         if seed_coord in visited:
             continue
 
@@ -82,7 +86,9 @@ def cluster_frontiers(
             xs = ys = zs = 0.0
             for fv in component:
                 wx, wy, wz = grid.voxel_to_world(fv.coord)
-                xs += wx; ys += wy; zs += wz
+                xs += wx
+                ys += wy
+                zs += wz
             n = len(component)
             centroid = (xs / n, ys / n, zs / n)
         else:
@@ -94,11 +100,25 @@ def cluster_frontiers(
 
         info_gain = sum(fv.unknown_neighbor_count for fv in component)
 
+        def world(coord):
+            if grid is not None:
+                return grid.voxel_to_world(coord)
+            return (float(coord.i), float(coord.j), float(coord.k))
+
+        goal_coord = min(
+            (fv.coord for fv in component),
+            key=lambda c: (
+                sum((p - q) ** 2 for p, q in zip(world(c), centroid)),
+                c.i, c.j, c.k,
+            ),
+        )
+
         clusters.append(FrontierCluster(
             id=next_id,
             voxels=tuple(component),
             centroid_world=centroid,
             information_gain=info_gain,
+            goal_world=world(goal_coord),
         ))
         next_id += 1
 
@@ -124,4 +144,5 @@ class FrontierDetector:
             clusters=clusters,
             total_frontier_voxels=len(frontier_voxels),
             map_resolution=grid.resolution,
+            map_origin=grid.origin,
         )

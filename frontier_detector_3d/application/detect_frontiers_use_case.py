@@ -28,7 +28,9 @@ class DetectFrontiersUseCase:
 
     def execute(self) -> Optional[FrontierDetectionResult]:
         grid = self._source.get_latest()
-        if grid is None or len(grid) == 0:
+        if grid is None:
+            # Lost/invalid input must withdraw old goals and RViz markers.
+            self._publisher.publish(FrontierDetectionResult(), frame_id=self._frame_id)
             return None
         result = self._detector.detect(grid)
         self._publisher.publish(result, frame_id=self._frame_id)

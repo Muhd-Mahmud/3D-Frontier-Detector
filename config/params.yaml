@@ -4,6 +4,7 @@
 
 frontier_detector_3d:
   ros__parameters:
+    input_mode: "pointcloud"
     occupied_topic: "octomap_point_cloud_centers"
     free_topic: "free_cells_centers"
     frame_id: "map"
@@ -13,9 +14,13 @@ frontier_detector_3d:
     origin_x: 0.0
     origin_y: 0.0
     origin_z: 0.0
+    stale_after_sec: 3.0     # receipt timeout; 0 disables for static maps
+    max_stamp_skew_sec: 0.25
+    max_input_voxels: 500000 # per input stream, including expanded marker cubes
 
 synthetic_scene_publisher:
   ros__parameters:
+    # scene and paused are launch arguments (avoid duplicate YAML overrides).
     resolution: 0.2
     room_size_x: 30
     room_size_y: 30

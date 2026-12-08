@@ -44,3 +44,6 @@ Thumbs.db
 *.bt
 *.ply
 *.obj
+
+# Personal interview preparation (not part of the public project)
+/docs/MEETING_PREP.md

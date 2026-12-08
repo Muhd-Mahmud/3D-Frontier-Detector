@@ -1,0 +1,17 @@
+# Stock octomap_server uses full MarkerArray snapshots with variable-size cubes.
+# Requires publish_free_space=true and latch=true on the server.
+frontier_detector_3d:
+  ros__parameters:
+    input_mode: "markers"
+    occupied_topic: "occupied_cells_vis_array"
+    free_topic: "free_cells_vis_array"
+    frame_id: "map"
+    resolution: 0.2
+    min_cluster_size: 5
+    detection_rate_hz: 2.0
+    origin_x: 0.0
+    origin_y: 0.0
+    origin_z: 0.0
+    stale_after_sec: 0.0 # OctoMap only republishes on changes; retains static maps
+    max_stamp_skew_sec: 0.0 # both arrays must describe the same server update
+    max_input_voxels: 500000

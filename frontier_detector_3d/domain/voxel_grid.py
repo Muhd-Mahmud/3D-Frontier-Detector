@@ -9,6 +9,7 @@ This file contains zero ROS imports — it is pure domain.
 """
 from __future__ import annotations
 
+import math
 from typing import Dict, Iterable, Iterator, Tuple
 
 from .voxel import VoxelCoord, VoxelState
@@ -22,8 +23,10 @@ class SparseVoxelGrid:
     """
 
     def __init__(self, resolution: float, origin: Tuple[float, float, float] = (0.0, 0.0, 0.0)) -> None:
-        if resolution <= 0:
+        if not math.isfinite(resolution) or resolution <= 0:
             raise ValueError(f"resolution must be > 0, got {resolution}")
+        if len(origin) != 3 or not all(math.isfinite(v) for v in origin):
+            raise ValueError("origin must contain three finite coordinates")
         self._cells: Dict[VoxelCoord, VoxelState] = {}
         self._resolution = float(resolution)
         self._origin = origin

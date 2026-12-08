@@ -1,0 +1,26 @@
+name: Test detector
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  ros-jazzy:
+    runs-on: ubuntu-24.04
+    container: ros:jazzy-ros-base
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install test and demo dependencies
+        run: |
+          apt-get update
+          apt-get install -y python3-pytest python3-numpy python3-colcon-common-extensions ros-jazzy-sensor-msgs-py ros-jazzy-rviz2
+      - name: Build and test
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          colcon build --symlink-install --packages-select frontier_detector_3d
+          python3 -m pytest test/ -q
+      - name: Exercise live ROS contracts
+        run: bash scripts/check_demo.sh

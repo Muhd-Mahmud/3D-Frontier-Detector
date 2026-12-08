@@ -9,15 +9,16 @@ Brings up:
 Run with:
     ros2 launch frontier_detector_3d demo.launch.py
 
-You should see, within 1-2 seconds, occupied wall voxels in grey, an
-expanding sphere of free voxels in blue, and green->red frontier spheres
-sitting on the boundary between them.
+Shows a branching map by default, or an expanding sphere with scene:=sphere.
+Grey walls, blue free cells, colored frontier surfaces and gold candidate goals.
+Use paused:=true to start at a fixed, repeatable snapshot.
 """
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
 from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
 
 
@@ -36,9 +37,10 @@ def generate_launch_description() -> LaunchDescription:
         description="Launch RViz2 with the demo config.",
     )
 
-    # Static TF: world -> map. Without this, RViz will refuse to render
-    # data tagged with frame_id='map' because the frame doesn't exist
-    # in the TF tree.
+    scene_arg = DeclareLaunchArgument("scene", default_value="branches",
+                                      choices=["branches", "sphere"])
+    paused_arg = DeclareLaunchArgument("paused", default_value="false")
+    # Identity transform for convenience; all demo data already uses map.
     static_tf = Node(
         package="tf2_ros",
         executable="static_transform_publisher",
@@ -56,7 +58,10 @@ def generate_launch_description() -> LaunchDescription:
         package="frontier_detector_3d",
         executable="synthetic_scene_publisher",
         name="synthetic_scene_publisher",
-        parameters=[LaunchConfiguration("params_file")],
+        parameters=[LaunchConfiguration("params_file"), {
+            "scene": LaunchConfiguration("scene"),
+            "paused": ParameterValue(LaunchConfiguration("paused"), value_type=bool),
+        }],
         output="screen",
     )
 
@@ -78,6 +83,6 @@ def generate_launch_description() -> LaunchDescription:
     )
 
     return LaunchDescription([
-        params_file_arg, rviz_arg,
+        params_file_arg, rviz_arg, scene_arg, paused_arg,
         static_tf, synth, detector, rviz,
     ])

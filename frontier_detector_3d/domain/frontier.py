@@ -30,16 +30,17 @@ class FrontierVoxel:
 class FrontierCluster:
     """A spatially-connected group of frontier voxels.
 
-    The centroid (in world coordinates, metres) is the goal candidate
-    that gets handed up to the planner. `information_gain` is the sum
-    of unknown-neighbor counts across the cluster — a coarse-but-useful
-    measure of how much new map we expect to see by going there.
+    The centroid summarizes the surface. The goal is the member voxel
+    nearest that centroid, so it actually belongs to the free frontier.
+    This does NOT establish vehicle clearance or path reachability.
+    Information gain counts exposed voxel faces, not unique unknown volume.
     """
 
     id: int
     voxels: Tuple[FrontierVoxel, ...]
     centroid_world: Tuple[float, float, float]
     information_gain: int
+    goal_world: Tuple[float, float, float]
 
     @property
     def size(self) -> int:
@@ -53,6 +54,7 @@ class FrontierDetectionResult:
     clusters: List[FrontierCluster] = field(default_factory=list)
     total_frontier_voxels: int = 0
     map_resolution: float = 0.0
+    map_origin: Tuple[float, float, float] = (0.0, 0.0, 0.0)
 
     def top_k_by_gain(self, k: int) -> List[FrontierCluster]:
         return sorted(self.clusters, key=lambda c: c.information_gain, reverse=True)[:k]

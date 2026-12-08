@@ -1,8 +1,4 @@
-"""Launch only the frontier detector node — for use with a real octomap_server.
-
-Assumes octomap_server is publishing /octomap_point_cloud_centers and
-/free_cells_centers (set publish_free_space:=true on octomap_server).
-"""
+"""Detector only. Pass config/octomap.yaml for stock OctoMap marker input."""
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution

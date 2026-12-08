@@ -1,185 +1,194 @@
-# `3D_frontier_detector`
+# 3D frontier detector
 
-A standalone, clean-architecture **3D frontier detector** for ROS 2 jazzy.
+A ROS 2 Jazzy / Python package for detecting and ranking exploration boundaries
+in a uniform 3D voxel map. Includes two scripted map demos, RViz frontier
+surfaces, and pause/reset controls. This is a detector prototype for the AVCE
+research direction, not a flight controller or a complete exploration system.
 
-In autonomous exploration, a *frontier* is the boundary between known free
-space and unknown space ; the place a robot should fly to next if it wants
-to learn the most new geometry per unit time. This package detects 3D
-frontiers in OctoMap-compatible voxel data, clusters them, ranks them by
-information gain, and publishes goal candidates a planner can consume.
+## Run the demo
 
-It runs out of the box with a built-in synthetic scene — no drone, no
-SLAM, no octomap_server required. One launch file, one RViz window,
-frontiers light up.
-
----
-
-## Why this exists
-
-Most public frontier detectors are 2D occupancy-grid only. UAV exploration
-in unknown 3D environments needs the volumetric version: a free voxel that
-has at least one unknown 6-neighbor is a frontier voxel. Group those into
-connected components and you get exploration goals — exactly what feeds
-the planner above.
-
-This package is built as a **clean-architecture** ROS 2 package — the
-algorithm is a pure-Python domain layer with zero ROS imports, the use
-case sits in an application layer talking only to abstract ports, and
-the ROS 2 adapters are in an isolated infrastructure layer. The whole
-algorithm is unit-tested without spinning up rclpy.
-
----
-
-## Demo (no hardware needed)
+On this machine, from the repository directory:
 
 ```bash
-# In your colcon workspace:
-cd ~/ros2_ws/src
-git clone <this-repo>
-cd ..
+bash scripts/demo.sh paused:=true
+```
+
+The helper sources ROS and the local installation, building if it is absent.
+To rebuild after changes or to use a conventional colcon workspace:
+
+```bash
+source /opt/ros/jazzy/setup.bash
 colcon build --symlink-install --packages-select frontier_detector_3d
 source install/setup.bash
-
-# Self-contained demo with synthetic scene + RViz:
-ros2 launch frontier_detector_3d demo.launch.py
+ros2 launch frontier_detector_3d demo.launch.py paused:=true
 ```
 
-You'll see:
+Prerequisites: Ubuntu 24.04, ROS 2 Jazzy, colcon. In a fresh workspace, resolve
+package dependencies with `rosdep install --from-paths . --ignore-src -r -y`
+after ROS/rosdep setup. The manifest includes RViz, TF, message and launch dependencies.
 
-- **grey voxel boxes** — the walls of a synthetic 30×30×12 room (occupied)
-- **translucent blue voxels** — an expanding sphere of explored free space
-- **green→red spheres** — frontier cluster centroids, sized by information
-  gain. The greenest one is the best next-goal candidate.
+The default `branches` scene has a connected entrance hall and two partly
+explored aisles. Unequal widths produce different frontier scores. For the
+original curved surface use `scene:=sphere`. Add `rviz:=false` for headless use.
 
-The explored region grows over time, so you can watch the frontier surface
-recede outward — exactly what a flying UAV will produce in your real
-system.
+- Translucent grey: known occupied walls and partition.
+- Small blue points: known free space.
+- Green-to-red voxel surfaces: retained frontier clusters, colored by relative score.
+- Gold spheres / arrows: candidate goals on actual free frontier cells.
+- Labels: rank, retained cluster cell count, and exposed-face score.
+- Empty interior beyond the surfaces: unknown space.
 
----
+The room is 30 × 30 × 12 voxels at 0.2 m resolution: 6 × 6 × 2.4 m.
+The map is scripted, walls are known in advance, and no drone or sensor is
+simulated. The demo loops after exploration reaches the end. A completed room
+has zero frontiers; that is expected.
 
-## Using with a real OctoMap
+[RViz demo screenshot / meeting backup](docs/demo-preview.png)
 
-Configure your `octomap_server` to publish free space:
+In another sourced terminal:
 
 ```bash
-ros2 run octomap_server octomap_server_node \
-  --ros-args -p publish_free_space:=true -p resolution:=0.2
+source /opt/ros/jazzy/setup.bash
+source install/setup.bash
+ros2 param set /synthetic_scene_publisher paused false
+ros2 param set /synthetic_scene_publisher paused true
+ros2 service call /synthetic_scene_publisher/reset std_srvs/srv/Trigger '{}'
+ros2 topic echo /frontiers/goals --once
+ros2 topic hz /frontiers/markers
 ```
 
-Then launch the detector standalone:
+Pause keeps publishing the same map with fresh timestamps. Reset preserves the
+pause state. `Ctrl+C` stops the launch. If the scene is obscured, disable
+Occupied Cells in RViz; the fixed frame is `map`.
+
+## What the algorithm does
+
+1. Store known FREE and OCCUPIED cells in a sparse dictionary. Missing means UNKNOWN.
+2. A FREE cell is a frontier when at least one of its six face neighbors is UNKNOWN.
+3. Breadth-first search groups frontier cells with 26-neighbor connectivity.
+4. Discard components smaller than `min_cluster_size` (default 5).
+5. Score a component by the sum of its cells' unknown-face counts.
+6. Compute its centroid, then select the member cell nearest that centroid as a goal.
+7. Publish goals ordered by decreasing score, and the complete retained surfaces.
+
+The score counts exposed faces. It is not entropy reduction, unique unknown
+volume, sensor-visible gain, or expected reconstruction accuracy. Ranking is
+only comparable at a fixed map resolution. The nearest-member rule ensures a
+goal lies on a free frontier cell, but provides no vehicle clearance or path
+reachability guarantee. Pose orientations are identity placeholders.
+
+IDs are deterministic for the same map, not tracked identities across map changes.
+The detector scans stored cells, checks six neighbors per free cell, sorts
+frontier coordinates for reproducibility, then checks up to 26 neighbors per
+frontier cell. Expected dictionary-based cost is O(K + F + B log B), where K is
+stored cells, F free cells and B frontier cells. Memory is O(K + B).
+
+## Inputs and outputs
+
+| Mode/direction | Default topic | Type |
+| --- | --- | --- |
+| Point-cloud input: occupied | `/octomap_point_cloud_centers` | `sensor_msgs/PointCloud2` |
+| Point-cloud input: free | `/free_cells_centers` | `sensor_msgs/PointCloud2` |
+| Marker input: occupied | `/occupied_cells_vis_array` | `visualization_msgs/MarkerArray` |
+| Marker input: free | `/free_cells_vis_array` | `visualization_msgs/MarkerArray` |
+| Output: ranked candidate positions | `/frontiers/goals` | `geometry_msgs/PoseArray` |
+| Output: surfaces, candidates, labels | `/frontiers/markers` | `visualization_msgs/MarkerArray` |
+
+Both input streams must be complete map snapshots in the configured frame.
+This adapter does not transform frames or accumulate sensor scans. Occupied
+wins conflicting free/occupied assignments. Both inputs must arrive before
+any goals are offered. Invalid frames, nonfinite centers, timestamp skew, or
+stale receipt times withdraw goals. Valid empty maps also clear old results.
+
+Default point-cloud QoS is best-effort/volatile, compatible with both reliable
+and best-effort publishers. This mode expects periodically republished snapshots;
+it does not request historical latched messages.
+
+## Stock OctoMap integration
+
+Stock `octomap_server` publishes free cells as **MarkerArray**, not as the
+`/free_cells_centers` PointCloud2 described in the original report. Use marker
+mode for both occupied and free data. It preserves the volume of larger octree
+leaves by expanding them onto the uniform detector grid.
+
+With an existing, correctly configured mapping pipeline, enable
+`publish_free_space: true` and `latch: true` on `octomap_server`, then run:
 
 ```bash
-ros2 launch frontier_detector_3d frontier_detector.launch.py
+ros2 launch frontier_detector_3d frontier_detector.launch.py \
+  params_file:="$PWD/config/octomap.yaml"
 ```
 
-Adjust `config/params.yaml` so `resolution` matches your octomap_server
-setting and `frame_id` matches your map frame.
+Match `resolution` and `frame_id` to the server. With simulated `/clock`, add
+`use_sim_time:=true`. A server also needs real sensor input and TF; the detector
+launch does not start a mapping pipeline. RViz's demo input cloud displays do
+not show marker-mode inputs automatically; add MarkerArray displays for the two
+input topics when inspecting a real map.
 
-### Topics
+Marker mode requests reliable/transient-local data, matching the stock latched
+server. It supports complete, identity-pose CUBE_LIST snapshots, including
+DELETE entries for empty depths. It rejects rotated, misaligned, finer-than-grid,
+or oversized input rather than silently misrepresenting the map. This is not a
+general incremental MarkerArray consumer. `max_input_voxels` bounds expansion
+per stream (500,000 by default); large maps can require a different adapter.
 
-| Direction | Topic | Type | Purpose |
-|---|---|---|---|
-| sub | `/octomap_point_cloud_centers` | `sensor_msgs/PointCloud2` | Occupied voxel centers |
-| sub | `/free_cells_centers` | `sensor_msgs/PointCloud2` | Free voxel centers |
-| pub | `/frontiers/markers` | `visualization_msgs/MarkerArray` | RViz visualization |
-| pub | `/frontiers/goals` | `geometry_msgs/PoseArray` | Ranked goal candidates (highest info gain first) |
+The OctoMap config disables the receipt timeout because static maps may only
+be published once. Therefore publisher disappearance does not invalidate a
+retained static map in that mode. Set a positive timeout only if your upstream
+publisher refreshes both streams periodically. Equal timestamps are required.
 
----
+Upstream contract: [OctoMap ROS 2 server source](https://github.com/OctoMap/octomap_mapping/blob/ros2/octomap_server/src/octomap_server.cpp).
+The adapter has message-level and live DDS fixture checks; an actual
+`octomap_server` mapping session has not been validated in this workspace.
 
-## Algorithm
+## Configuration and architecture
 
-Two pure functions in `frontier_detector_3d/domain/frontier_detector.py`:
+[config/params.yaml](config/params.yaml) controls the demo and detector.
+[config/octomap.yaml](config/octomap.yaml) selects stock OctoMap marker input.
+All custom parameters are startup-only except `paused` on the synthetic node.
+ROS's `use_sim_time` parameter retains normal ROS behavior.
 
-**`find_frontier_voxels(grid)`** — single pass over every FREE voxel; a
-voxel is a frontier if at least one of its 6 face-neighbors is UNKNOWN.
-Records the unknown-neighbor count as a local information-gain proxy.
-Complexity: O(F) where F is the number of free voxels.
+| Parameter | Default | Meaning |
+| --- | --- | --- |
+| `resolution` | 0.2 m | Must match the supplied uniform grid / finest supported leaves |
+| `min_cluster_size` | 5 | Discard smaller frontier components |
+| `detection_rate_hz` | 2.0 | Recompute / republish frequency |
+| `frame_id` | map | Required input frame and output frame |
+| `stale_after_sec` | 3.0 | Receipt timeout; 0 disables |
+| `max_stamp_skew_sec` | 0.25 | Allowed occupied/free timestamp difference |
+| `max_input_voxels` | 500000 | Limit per snapshot after marker expansion |
 
-**`cluster_frontiers(voxels)`** — BFS-based connected-components labeling
-on 26-connectivity. Drops clusters smaller than `min_cluster_size` to
-suppress sensor noise. Returns each cluster's world-frame centroid (the
-goal candidate) and a summed information-gain score.
+`domain/` contains the ROS-free grid and algorithm; `application/` coordinates
+input, detection and publication through interfaces; `infrastructure/ros2/`
+contains the message adapters and nodes. `infrastructure/demo_scene.py` generates
+the test scenes without ROS. Domain tests can run without ROS installed.
 
-The detector wires them together. That's it. ~100 lines of pure Python,
-no numpy required, fully unit-testable.
-
----
-
-## Architecture
-
-```
-frontier_detector_3d/
-├── domain/                          # pure Python — no ROS, no numpy
-│   ├── voxel.py                     # VoxelCoord, VoxelState
-│   ├── voxel_grid.py                # SparseVoxelGrid
-│   ├── frontier.py                  # FrontierVoxel, FrontierCluster
-│   └── frontier_detector.py         # the algorithm
-├── application/                     # orchestration — abstract ports only
-│   ├── ports.py                     # IVoxelGridSource, IFrontierPublisher
-│   └── detect_frontiers_use_case.py
-└── infrastructure/ros2/             # ROS 2 adapters — the only ROS-aware layer
-    ├── pointcloud_voxel_source.py   # subscribes to two PointCloud2 topics
-    ├── ros_frontier_publisher.py    # publishes MarkerArray + PoseArray
-    ├── synthetic_scene_publisher.py # demo scene generator
-    └── frontier_detector_node.py    # composition root
-```
-
-Dependencies flow inward only: infrastructure depends on application,
-application depends on domain, domain depends on nothing. This is what
-makes the algorithm trivially unit-testable and the ROS layer trivially
-swappable (e.g. for an octomap-binary-message adapter, or a non-ROS
-deployment).
-
----
-
-## Tests
+## Verification and learning material
 
 ```bash
-cd ~/ros2_ws/src/frontier_detector_3d
-python -m pytest test/ -v
+source /opt/ros/jazzy/setup.bash
+python3 -m pytest test/ -q
+# After building (uses isolated ROS domain 173; no GUI):
+bash scripts/check_demo.sh
 ```
 
-26 unit tests covering the pure domain layer — voxel grid semantics,
-frontier identification on hand-crafted scenes (isolated voxels, walled-
-off cells, strip endpoints, full cubes), connected-components clustering,
-min-size filtering, world-frame centroid computation, and information-gain
-aggregation. None of them require rclpy, ROS context, or running nodes.
+Without ROS, the message-adapter test module skips; the pure Python tests still
+run. The live script tests both scenes, goal membership, pause/resume/reset,
+clean shutdown, and latched coarse-leaf marker conversion with map clearing.
+It must have local network access for ROS discovery.
 
----
+- [Start here: project explained](docs/PROJECT_WALKTHROUGH.md)
+- [Validation evidence and remaining limits](docs/VALIDATION.md)
+- [Original April 2026 report](docs/3D_Frontier_Detector.pdf) — historical;
+  its centroid-goal and direct free-cloud OctoMap claims are superseded above.
 
-## Parameters
+## Research scope
 
-See `config/params.yaml`. Key ones:
-
-| Parameter | Default | Notes |
-|---|---|---|
-| `resolution` | 0.2 | metres/voxel — **must match octomap_server** |
-| `min_cluster_size` | 5 | voxels; smaller clusters are discarded |
-| `detection_rate_hz` | 2.0 | how often to rerun detection |
-| `occupied_topic` | `octomap_point_cloud_centers` | |
-| `free_topic` | `free_cells_centers` | enable with `publish_free_space:=true` |
-| `frame_id` | `map` | output frame for markers + poses |
-
----
-
-## Roadmap / extensions
-
-The current detector is intentionally small and focused. Natural
-extensions, all of which fit cleanly into the existing layer split:
-
-- **OctoMap binary message adapter** — replace the dual-PointCloud2 source
-  with a direct `octomap_msgs/Octomap` subscriber (one new file in
-  infrastructure, no domain changes).
-- **Better information-gain estimate** — replace the unknown-neighbor
-  count with a sphere-based unknown volume integral around the centroid.
-- **Frontier cost function** — combine info gain, distance from current
-  pose (read TF), and altitude preference. Pure-domain change.
-- **Per-voxel observation-angle metadata** — once gimbal control lands,
-  augment the voxel grid with which angles each cell has been observed
-  from, and reward viewpoint diversity.
-
----
-
-## License
+Implemented: geometric detection, clustering, heuristic ranking, candidate
+selection, ROS inputs/outputs, synthetic demonstrations and regression tests.
+Not implemented: SLAM, path planning, obstacle inflation, robot dynamics,
+sensor visibility, articulated-camera control, learned policies, coverage
+metrics, multi-UAV coordination, or flight experiments. These are possible
+AVCE research tasks, not results demonstrated by this repository.
 
 Apache-2.0.

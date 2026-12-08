@@ -13,7 +13,7 @@ setup(
         ("share/" + package_name + "/launch",
             ["launch/frontier_detector.launch.py", "launch/demo.launch.py"]),
         ("share/" + package_name + "/config",
-            ["config/params.yaml", "config/frontiers.rviz"]),
+            ["config/params.yaml", "config/octomap.yaml", "config/frontiers.rviz"]),
     ],
     install_requires=["setuptools"],
     zip_safe=True,

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
+import math
 from typing import Iterator, Tuple
 
 
@@ -63,8 +64,12 @@ class VoxelCoord:
         """Inverse of to_world. Floors to the containing voxel."""
         x, y, z = point
         ox, oy, oz = origin
+        if not math.isfinite(resolution) or resolution <= 0:
+            raise ValueError("resolution must be finite and positive")
+        if not all(math.isfinite(v) for v in (*point, *origin)):
+            raise ValueError("point and origin must be finite")
         return VoxelCoord(
-            int((x - ox) // resolution),
-            int((y - oy) // resolution),
-            int((z - oz) // resolution),
+            math.floor((x - ox) / resolution),
+            math.floor((y - oy) / resolution),
+            math.floor((z - oz) / resolution),
         )

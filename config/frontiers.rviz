@@ -9,8 +9,8 @@ Visualization Manager:
       Enabled: true
       Reference Frame: map
       Cell Size: 1
-      Plane Cell Count: 30
-      Color: 160; 160; 160
+      Plane Cell Count: 12
+      Color: 80; 80; 80
     - Class: rviz_default_plugins/PointCloud2
       Name: Occupied Cells
       Enabled: true
@@ -20,6 +20,7 @@ Visualization Manager:
       Style: Boxes
       Size (m): 0.18
       Color Transformer: FlatColor
+      Alpha: 0.03
     - Class: rviz_default_plugins/PointCloud2
       Name: Free Cells
       Enabled: true
@@ -27,14 +28,16 @@ Visualization Manager:
         Value: /free_cells_centers
       Color: 60; 130; 255
       Style: Boxes
-      Size (m): 0.06
+      Size (m): 0.09
       Color Transformer: FlatColor
-      Alpha: 0.35
+      Alpha: 0.3
     - Class: rviz_default_plugins/MarkerArray
       Name: Frontier Clusters
       Enabled: true
       Namespaces:
-        frontiers: true
+        frontier_surface: true
+        frontier_goals: true
+        frontier_labels: true
       Topic:
         Value: /frontiers/markers
     - Class: rviz_default_plugins/PoseArray
@@ -53,10 +56,15 @@ Visualization Manager:
   Views:
     Current:
       Class: rviz_default_plugins/Orbit
-      Distance: 18
+      Distance: 10
       Focal Point:
         X: 3
         Y: 3
         Z: 1
       Pitch: 0.6
       Yaw: 0.9
+Window Geometry:
+  Width: 1280
+  Height: 800
+  X: 100
+  Y: 100
