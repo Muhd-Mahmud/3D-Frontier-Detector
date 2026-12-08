@@ -2,13 +2,13 @@
 <?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
 <package format="3">
   <name>frontier_detector_3d</name>
-  <version>0.1.0</version>
+  <version>0.2.0</version>
   <description>
     Standalone 3D frontier detector for volumetric maps (OctoMap-compatible).
-    Subscribes to occupied + free PointCloud2 topics, detects 3D frontiers,
-    clusters them via 26-connectivity, and publishes ranked goal candidates
-    as PoseArray + MarkerArray. Built with clean architecture (domain /
-    application / infrastructure layers).
+    Detects and clusters 3D frontiers from occupied/free voxel snapshots.
+    Publishes full frontier geometry and map validity for AVCE consumers,
+    plus representative positions and RViz markers. Navigation and planning
+    belong to the consuming system.
   </description>
   <maintainer email="you@example.com">Your Name</maintainer>
   <license>Apache-2.0</license>

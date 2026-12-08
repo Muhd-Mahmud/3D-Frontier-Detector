@@ -13,6 +13,8 @@ between observed free space and the unexplored region?
 This package finds those boundaries and produces candidate positions. A planner
 would still need to decide whether, and how, a drone should reach a candidate.
 There is no drone moving in this demo: a program supplies changing map snapshots.
+The optional `occlusion` scene uses ideal rays from prescribed observation
+positions to build those snapshots; it demonstrates visibility around objects.
 
 **Thirty-second explanation:**
 
@@ -159,6 +161,10 @@ vehicle, a collision-free path, a good camera orientation, or dynamic feasibilit
 The goal quaternion is identity, not an optimized viewing direction. Cluster
 IDs are recomputed each snapshot and are not persistent tracking IDs.
 
+For AVCE, these positions are optional summaries. `/frontiers/data` additionally
+provides all boundary cells and the faces that touch unknown space, so AVCE can
+create its own candidate viewpoints instead of using the gold markers.
+
 Files: `domain/frontier.py`, `cluster_frontiers()`, `ros_frontier_publisher.py`.
 
 ## 7. How data moves through ROS
@@ -173,6 +179,7 @@ flowchart LR
     F --> G[Score and select member goals]
     G --> H[RViz surfaces and labels]
     G --> I[Ranked PoseArray for a future planner]
+    G --> J[Full frontier snapshot for AVCE]
 ```
 
 A ROS node is a process component that communicates by topics and services.

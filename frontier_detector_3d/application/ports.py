@@ -13,6 +13,7 @@ from abc import ABC, abstractmethod
 from typing import Optional
 
 from ..domain import FrontierDetectionResult, SparseVoxelGrid
+from .reports import FrontierReport, MapSnapshot
 
 
 class IVoxelGridSource(ABC):
@@ -26,6 +27,11 @@ class IVoxelGridSource(ABC):
     def get_latest(self) -> Optional[SparseVoxelGrid]:
         """Return the most recent grid, or None if no map data has arrived yet."""
 
+    def get_snapshot(self) -> MapSnapshot:
+        """Override to expose input validity reasons and measurement timestamps."""
+        grid = self.get_latest()
+        return MapSnapshot(grid, "ready" if grid is not None else "waiting")
+
 
 class IFrontierPublisher(ABC):
     """Sink for detection results.
@@ -37,3 +43,7 @@ class IFrontierPublisher(ABC):
     @abstractmethod
     def publish(self, result: FrontierDetectionResult, frame_id: str) -> None:
         ...
+
+    def publish_report(self, report: FrontierReport, frame_id: str) -> None:
+        """Legacy result-only sinks remain supported; richer sinks override this."""
+        self.publish(report.result, frame_id)

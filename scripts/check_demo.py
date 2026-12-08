@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Bounded live ROS checks. Use an isolated ROS_DOMAIN_ID and source install/setup.bash.
 
-Checks both launch scenes, runtime controls, topic geometry, and latched OctoMap
-marker input. No robot, external map, GUI, or octomap_server installation needed.
+Checks all three launch scenes, runtime controls, frontier data, input validity,
+and latched OctoMap marker input. No robot, external map, GUI, or octomap_server
+installation needed.
 """
 import os
+import json
 from pathlib import Path
 import signal
 import subprocess
@@ -19,9 +21,11 @@ from geometry_msgs.msg import Point, PoseArray
 from sensor_msgs.msg import PointCloud2
 from sensor_msgs_py import point_cloud2
 from std_srvs.srv import Trigger
+from std_msgs.msg import Header, String
 from visualization_msgs.msg import Marker, MarkerArray
 
 from frontier_detector_3d.domain import VoxelCoord
+from frontier_detector_3d.infrastructure.ros2.synthetic_scene_publisher import _xyz_cloud
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -74,11 +78,15 @@ def scene_check(scene, expected_clusters):
     node.create_subscription(PointCloud2, "/octomap_point_cloud_centers", save("occupied"), 10)
     node.create_subscription(PoseArray, "/frontiers/goals", save("goals"), 10)
     node.create_subscription(MarkerArray, "/frontiers/markers", save("markers"), 10)
+    node.create_subscription(String, "/frontiers/data",
+                             lambda msg: seen.__setitem__("data", json.loads(msg.data)), 1)
     run = Launch(["ros2", "launch", "frontier_detector_3d", "demo.launch.py",
                   "rviz:=false", "paused:=true", f"scene:={scene}"])
     try:
-        wait_for(node, lambda: all(k in seen for k in ("free", "occupied", "goals", "markers"))
-                 and len(seen["goals"].poses) == expected_clusters, "initial scene")
+        wait_for(node, lambda: all(k in seen for k in ("free", "occupied", "goals", "markers", "data"))
+                 and len(seen["goals"].poses) == expected_clusters
+                 and seen["data"]["map_valid"]
+                 and len(seen["data"]["clusters"]) == expected_clusters, "initial scene")
         initial = bytes(seen["free"].data)
         client = AsyncParameterClient(node, "/synthetic_scene_publisher")
         assert client.wait_for_services(timeout_sec=5)
@@ -90,6 +98,19 @@ def scene_check(scene, expected_clusters):
                     for p in point_cloud2.read_points_numpy(msg, field_names=("x", "y", "z"))}
         free, occupied = cells(seen["free"]), cells(seen["occupied"])
         assert free.isdisjoint(occupied)
+        known = free | occupied
+        data = seen["data"]
+        assert data["schema_version"] == 1 and data["status"] == "ready"
+        assert data["source_stamps_ns"]["free"] == data["source_stamps_ns"]["occupied"]
+        for cluster in data["clusters"]:
+            assert cluster["voxel_count"] == len(cluster["voxels"])
+            assert cluster["exposed_face_count"] == sum(v[3].bit_count() for v in cluster["voxels"])
+            for i, j, k, mask in cluster["voxels"]:
+                cell = VoxelCoord(i, j, k)
+                assert cell in free
+                expected_mask = sum(1 << face for face, neighbor in enumerate(cell.neighbors_6())
+                                    if neighbor not in known)
+                assert mask == expected_mask
         for pose in seen["goals"].poses:
             p = pose.position
             goal = VoxelCoord.from_world((p.x, p.y, p.z), 0.2, (0, 0, 0))
@@ -113,7 +134,7 @@ def scene_check(scene, expected_clusters):
         wait_for(node, future.done, "reset service")
         assert future.result().success
         wait_for(node, lambda: bytes(seen["free"].data) == initial, "reset geometry")
-        print(f"PASS {scene}: {expected_clusters} frontier goals, surface, pause/resume/reset", flush=True)
+        print(f"PASS {scene}: {expected_clusters} regions, full data/face masks, pause/resume/reset", flush=True)
     finally:
         try:
             run.stop()
@@ -155,12 +176,55 @@ def marker_check():
             node.destroy_node()
 
 
+def input_state_check():
+    node = rclpy.create_node("check_frontier_input_states")
+    seen = []
+    node.create_subscription(String, "/frontiers/data", lambda msg: seen.append(json.loads(msg.data)), 1)
+    occupied = node.create_publisher(PointCloud2, "/octomap_point_cloud_centers", 10)
+    free = node.create_publisher(PointCloud2, "/free_cells_centers", 10)
+    run = Launch(["ros2", "launch", "frontier_detector_3d", "frontier_detector.launch.py"])
+    try:
+        wait_for(node, lambda: bool(seen) and seen[-1]["status"] == "waiting", "waiting state")
+        wait_for(node, lambda: occupied.get_subscription_count() > 0 and free.get_subscription_count() > 0,
+                 "input subscriptions")
+        header = Header(frame_id="wrong")
+        free.publish(_xyz_cloud([], header))
+        wait_for(node, lambda: seen[-1]["status"] == "invalid", "invalid frame state")
+        header.frame_id = "map"
+        header.stamp.sec = 1
+        occupied.publish(_xyz_cloud([], header))
+        header.stamp.sec = 2
+        free.publish(_xyz_cloud([(0.1 + i * 0.2, 0.1, 0.1) for i in range(5)], header))
+        wait_for(node, lambda: seen[-1]["status"] == "unsynchronized", "timestamp mismatch state")
+        occupied.publish(_xyz_cloud([], header))
+        wait_for(node, lambda: seen[-1]["map_valid"] and len(seen[-1]["clusters"]) == 1,
+                 "valid recovery")
+        wait_for(node, lambda: seen[-1]["status"] == "stale", "receipt timeout")
+        assert not seen[-1]["map_valid"] and not seen[-1]["clusters"]
+        header.stamp.sec = 3
+        occupied.publish(_xyz_cloud([], header))
+        free.publish(_xyz_cloud([], header))
+        wait_for(node, lambda: seen[-1]["map_valid"] and seen[-1]["known_voxel_count"] == 0,
+                 "valid empty recovery")
+        assert seen[-1]["status"] == "ready" and seen[-1]["clusters"] == []
+        assert len({d["session_id"] for d in seen}) == 1
+        assert all(a["sequence"] < b["sequence"] for a, b in zip(seen, seen[1:]))
+        print("PASS consumer states: waiting/invalid/unsynchronized/ready/stale/empty", flush=True)
+    finally:
+        try:
+            run.stop()
+        finally:
+            node.destroy_node()
+
+
 def main():
     rclpy.init()
     try:
         scene_check("branches", 2)
         scene_check("sphere", 1)
+        scene_check("occlusion", 2)
         marker_check()
+        input_state_check()
     finally:
         rclpy.try_shutdown()
 

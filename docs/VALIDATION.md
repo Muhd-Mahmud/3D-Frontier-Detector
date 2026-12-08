@@ -1,4 +1,4 @@
-# Validation record — December 8, 2026
+# Validation record — December 9, 2026
 
 Environment: Ubuntu 24.04, ROS 2 Jazzy, Python 3.12. Local desktop checks;
 no robot and no running octomap_server. This record describes observed evidence,
@@ -9,26 +9,37 @@ not a claim of production readiness or AVCE research performance.
 | Check | Evidence | Result |
 | --- | --- | --- |
 | Build from this checkout | `colcon build --symlink-install --packages-select frontier_detector_3d` | Passed |
-| Algorithm, scenes, orchestration, message contracts | `python3 -m pytest test/ -q` after sourcing Jazzy | 59 passed |
+| Algorithm, scenes, orchestration, message contracts | `python3 -m pytest test/ -q` after sourcing Jazzy | 77 passed |
 | Two distinct branch goals, both on actual free/unknown boundaries | `bash scripts/check_demo.sh` | Passed |
 | Original sphere scene produces a frontier member goal | Same live script | Passed |
-| Pause retains geometry; resume grows it; reset restores initial geometry | Both scenes, real ROS parameter/service calls | Passed |
+| Occlusion scene detects boundaries around unseen space behind objects | Ideal ray fixtures and live scene | Passed |
+| Pause retains geometry; resume changes it; reset restores initial geometry | All three scenes, real ROS parameter/service calls | Passed |
+| Complete region data matches the input map | Live reconstruction of frontier cells and all six unknown-face bits | Passed |
+| Consumer distinguishes unavailable maps from valid empty maps | Live waiting, invalid, unsynchronized, ready, stale, and empty input sequence | Passed |
 | Clean node and launch shutdown | Live checks inspect exit status and logs for tracebacks | Passed |
 | Historical OctoMap delivery and coarse-leaf expansion | Publish reliable/transient-local fixture before detector starts; 0.4 m cube at 0.2 m resolution | Passed |
 | Empty marker map removes prior goals | Same live fixture | Passed |
 | Goal may not use an occupied centroid | Ring fixture around an occupied center | Passed |
 | Invalid/stale/incomplete map withdraws goals | Adapter/application regressions, fake monotonic clock | Passed |
-| RViz draws the frontier surfaces, goals and labels | OpenGL desktop inspection, screenshot in `demo-preview.png` | Observed |
+| RViz draws the frontier surfaces, goals and labels | December 8 branches-scene OpenGL desktop inspection, screenshot in `demo-preview.png` | Observed |
 | Whitespace errors | `git diff --check` | Passed |
 
-The 59 tests include the original 26. Without ROS imports, the adapter module
+The 77 tests include the original 26. Without ROS imports, the adapter module
 is skipped; use a sourced Jazzy environment for the full count.
+
+New focused checks cover JSON serialization, geometry units and bounds, input
+timestamps, filtering counts, unavailable-state reports, and optional per-cell
+geometry. Ray tests verify that observations stop at obstacles and that a cell
+behind the pillar stays unknown until observed from a later position. These
+checks exercise ideal synthetic visibility, not a physical sensor model.
 
 Final live run logs from this machine (temporary files, not portable artifacts):
 
-- Branches: `/tmp/frontier-check-sp52zy7q.log`
-- Sphere: `/tmp/frontier-check-uh9lpfyn.log`
-- OctoMap contract: `/tmp/frontier-check-dotl2r49.log`
+- Branches: `/tmp/frontier-check-s7tv9kio.log`
+- Sphere: `/tmp/frontier-check-25wgjc32.log`
+- Occlusion: `/tmp/frontier-check-5appukyu.log`
+- OctoMap contract: `/tmp/frontier-check-67ula86p.log`
+- Consumer states: `/tmp/frontier-check-jgh0jcgs.log`
 
 The new GitHub Actions workflow builds and runs unit plus live checks on ROS
 Jazzy. It has been added locally; no hosted CI run has been observed or claimed.
@@ -39,6 +50,10 @@ Jazzy. It has been added locally; no hosted CI run has been observed or claimed.
   as the candidate goal. Deterministic coordinate ties stabilize repeated snapshots.
 - Draw retained frontier cells, candidate spheres, and rank/cell/face labels.
 - Add an unequal-width two-branch scene while retaining the sphere scene.
+- Add an obstacle scene that supplies only ray-observed free and occupied cells.
+- Publish versioned `/frontiers/data` snapshots with complete retained regions,
+  unknown-face directions, source timestamps, filtering counts and validity.
+  AVCE can consume region geometry and choose its own viewpoints and objectives.
 - Add pause/resume and reset, and remove conflicting YAML launch overrides.
 - Validate input frame, finite coordinates, snapshot presence, receipt timeout
   and timestamp skew. Occupied wins conflicts. Empty/unavailable maps clear output.
@@ -54,6 +69,8 @@ Jazzy. It has been added locally; no hosted CI run has been observed or claimed.
 - **Actual OctoMap mapping session:** adapter tested against its message contract,
   not a running mapping server. End-to-end sensor input, TF, octree updates and
   real-map scale need a separate integration session.
+- **AVCE integration:** the consumer contract and example subscriber are provided;
+  no running AVCE application was available for end-to-end integration testing.
 - **Vehicle safety:** no obstacle inflation, clearance, reachability, trajectory
   optimization or dynamics. A free frontier cell is only a candidate.
 - **Information quality:** face-count score is a heuristic, not entropy gain,

@@ -35,8 +35,10 @@ class SyntheticScenePublisher(Node):
             raise ValueError("room dimensions must each be at least 6 voxels")
         if math.prod(p[f"room_size_{a}"] for a in "xyz") > 500000:
             raise ValueError("demo room is limited to 500000 cells")
-        if p["scene"] not in ("branches", "sphere") or not p["frame_id"]:
-            raise ValueError("scene must be branches/sphere and frame_id must be nonempty")
+        if p["scene"] not in ("branches", "sphere", "occlusion") or not p["frame_id"]:
+            raise ValueError("scene must be branches/sphere/occlusion and frame_id must be nonempty")
+        if p["scene"] == "occlusion" and (p["room_size_x"] < 12 or p["room_size_y"] < 12):
+            raise ValueError("occlusion scene needs at least 12 x 12 x 6 cells")
         self._limit = cycle_limit(p["scene"], *(p[f"room_size_{a}"] for a in "xyz"))
         if p["initial_radius"] >= self._limit:
             raise ValueError("initial_radius must be below the scene cycle limit")
@@ -46,7 +48,7 @@ class SyntheticScenePublisher(Node):
         self._reset_service = self.create_service(Trigger, "~/reset", self._reset)
         self._timer = self.create_timer(1 / p["publish_rate_hz"], self._tick)
         self.get_logger().info(
-            f"Synthetic '{p['scene']}' scene (scripted map, no robot). "
+            f"Synthetic '{p['scene']}' scene (no robot or navigation). "
             "Pause with parameter 'paused'; restart with ~/reset.")
 
     def _reset(self, request, response):

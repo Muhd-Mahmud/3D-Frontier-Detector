@@ -3,7 +3,7 @@ import math
 
 import pytest
 
-from frontier_detector_3d.application import DetectFrontiersUseCase
+from frontier_detector_3d.application import DetectFrontiersUseCase, IVoxelGridSource, IFrontierPublisher
 from frontier_detector_3d.domain import FrontierDetector, SparseVoxelGrid, VoxelCoord, cluster_frontiers
 from frontier_detector_3d.infrastructure.demo_scene import make_scene
 
@@ -57,12 +57,12 @@ def test_invalid_cluster_filter_rejected_even_for_empty_input():
 
 
 def test_missing_or_empty_maps_withdraw_previous_results():
-    class Source:
+    class Source(IVoxelGridSource):
         grid = SparseVoxelGrid(1.0)
         def get_latest(self):
             return self.grid
 
-    class Publisher:
+    class Publisher(IFrontierPublisher):
         def __init__(self):
             self.results = []
         def publish(self, result, frame_id):

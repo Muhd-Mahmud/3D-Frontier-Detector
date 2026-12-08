@@ -31,9 +31,11 @@ def find_frontier_voxels(grid: SparseVoxelGrid) -> List[FrontierVoxel]:
     """
     result: List[FrontierVoxel] = []
     for coord in grid.free_voxels():
-        unknown_count = sum(1 for n in coord.neighbors_6() if grid.is_unknown(n))
-        if unknown_count > 0:
-            result.append(FrontierVoxel(coord=coord, unknown_neighbor_count=unknown_count))
+        mask = sum(1 << face for face, neighbor in enumerate(coord.neighbors_6())
+                   if grid.is_unknown(neighbor))
+        if mask:
+            result.append(FrontierVoxel(coord=coord, unknown_neighbor_count=mask.bit_count(),
+                                        unknown_face_mask=mask))
     return result
 
 

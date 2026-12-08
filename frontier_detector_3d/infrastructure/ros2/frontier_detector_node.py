@@ -24,6 +24,7 @@ class FrontierDetectorNode(Node):
             "origin_x": 0.0, "origin_y": 0.0, "origin_z": 0.0,
             "stale_after_sec": 3.0, "max_stamp_skew_sec": 0.25,
             "max_input_voxels": 500000,
+            "include_voxels": True,
         }
         for name, value in defaults.items():
             self.declare_parameter(name, value, ParameterDescriptor(read_only=True))
@@ -32,11 +33,13 @@ class FrontierDetectorNode(Node):
         if not math.isfinite(rate) or rate <= 0:
             raise ValueError("detection_rate_hz must be finite and positive")
         min_cluster = params.pop("min_cluster_size")
+        include_voxels = params.pop("include_voxels")
         detector = FrontierDetector(min_cluster_size=min_cluster)
         params["origin"] = tuple(params.pop(f"origin_{axis}") for axis in "xyz")
         self._source = PointCloudVoxelGridSource(self, **params)
         self._use_case = DetectFrontiersUseCase(
-            self._source, RosFrontierPublisher(self), detector, params["frame_id"])
+            self._source, RosFrontierPublisher(self, include_voxels=include_voxels),
+            detector, params["frame_id"])
         self._timer = self.create_timer(1.0 / rate, self._tick)
         self.get_logger().info(
             f"Detector: {rate} Hz, {params['resolution']} m voxels, "

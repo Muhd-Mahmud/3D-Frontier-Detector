@@ -1,9 +1,12 @@
 # 3D frontier detector
 
 A ROS 2 Jazzy / Python package for detecting and ranking exploration boundaries
-in a uniform 3D voxel map. Includes two scripted map demos, RViz frontier
-surfaces, and pause/reset controls. This is a detector prototype for the AVCE
-research direction, not a flight controller or a complete exploration system.
+in a uniform 3D voxel map. Publishes complete frontier-region data for AVCE,
+including boundary cells, unknown-facing directions and map validity. Includes
+scripted and ray-observed demos, RViz surfaces, and pause/reset controls.
+AVCE owns viewpoint selection, navigation, and motion planning.
+
+**Integrating with AVCE?** Start with [the detector data interface](docs/DETECTOR_INTERFACE.md).
 
 ## Run the demo
 
@@ -31,6 +34,18 @@ The default `branches` scene has a connected entrance hall and two partly
 explored aisles. Unequal widths produce different frontier scores. For the
 original curved surface use `scene:=sphere`. Add `rviz:=false` for headless use.
 
+To test objects and visibility, use:
+
+```bash
+bash scripts/demo.sh scene:=occlusion paused:=true
+```
+
+This scene contains a tall pillar and a low box. Ideal simulated rays stop at
+the first obstacle, leaving unseen cells unknown. Resuming adds observations
+from four prescribed positions; it does not plan or simulate vehicle motion.
+At the default speed a new viewpoint is added about every four seconds, then
+the scene resets. The geometry is cached between observation stages.
+
 - Translucent grey: known occupied walls and partition.
 - Small blue points: known free space.
 - Green-to-red voxel surfaces: retained frontier clusters, colored by relative score.
@@ -39,9 +54,12 @@ original curved surface use `scene:=sphere`. Add `rviz:=false` for headless use.
 - Empty interior beyond the surfaces: unknown space.
 
 The room is 30 × 30 × 12 voxels at 0.2 m resolution: 6 × 6 × 2.4 m.
-The map is scripted, walls are known in advance, and no drone or sensor is
-simulated. The demo loops after exploration reaches the end. A completed room
-has zero frontiers; that is expected.
+In `branches` and `sphere`, walls are known in advance and free space is
+scripted. In `occlusion`, only ray-observed cells are supplied, including only
+visible obstacle surfaces. Its sensor model is ideal, noiseless and omnidirectional;
+it is not a calibrated camera/LiDAR or a flight simulator. All scenes loop.
+A fully known closed room has zero frontiers, but four sampled views need not
+observe every accessible cell in the occlusion scene.
 
 [RViz demo screenshot / meeting backup](docs/demo-preview.png)
 
@@ -93,6 +111,26 @@ stored cells, F free cells and B frontier cells. Memory is O(K + B).
 | Marker input: free | `/free_cells_vis_array` | `visualization_msgs/MarkerArray` |
 | Output: ranked candidate positions | `/frontiers/goals` | `geometry_msgs/PoseArray` |
 | Output: surfaces, candidates, labels | `/frontiers/markers` | `visualization_msgs/MarkerArray` |
+| Output: AVCE frontier-region snapshots | `/frontiers/data` | `std_msgs/String` (versioned JSON) |
+
+`/frontiers/data` is one coherent snapshot containing the map frame, both input
+timestamps, validity/status, raw/retained/filtered cell counts, and region
+geometry. Each cluster includes its centroid, a representative member position,
+bounds, face count, exposed area and (by default) every frontier cell with a
+six-bit unknown-face mask. This lets AVCE choose its own objectives and viewpoints.
+Cluster IDs are local to a snapshot; they are not persistent tracking IDs.
+
+To inspect this data without dumping all cell coordinates:
+
+```bash
+source /opt/ros/jazzy/setup.bash
+source install/setup.bash
+python3 scripts/read_frontiers.py
+```
+
+The protocol distinguishes `ready` (including valid empty maps) from `waiting`,
+`invalid`, `stale` and `unsynchronized`. Empty retained clusters alone do not
+prove exploration is complete. See [field definitions and consumer rules](docs/DETECTOR_INTERFACE.md).
 
 Both input streams must be complete map snapshots in the configured frame.
 This adapter does not transform frames or accumulate sensor scans. Occupied
@@ -157,6 +195,7 @@ ROS's `use_sim_time` parameter retains normal ROS behavior.
 | `stale_after_sec` | 3.0 | Receipt timeout; 0 disables |
 | `max_stamp_skew_sec` | 0.25 | Allowed occupied/free timestamp difference |
 | `max_input_voxels` | 500000 | Limit per snapshot after marker expansion |
+| `include_voxels` | true | Include complete boundary cells and face masks in `/frontiers/data` |
 
 `domain/` contains the ROS-free grid and algorithm; `application/` coordinates
 input, detection and publication through interfaces; `infrastructure/ros2/`
@@ -173,22 +212,25 @@ bash scripts/check_demo.sh
 ```
 
 Without ROS, the message-adapter test module skips; the pure Python tests still
-run. The live script tests both scenes, goal membership, pause/resume/reset,
-clean shutdown, and latched coarse-leaf marker conversion with map clearing.
+run. The live script tests all three scenes, full frontier-data geometry and face
+masks, pause/resume/reset, clean shutdown, latched coarse-leaf conversion, and
+the consumer-visible map validity states and recovery.
 It must have local network access for ROS discovery.
 
 - [Start here: project explained](docs/PROJECT_WALKTHROUGH.md)
+- [AVCE data interface and Python usage](docs/DETECTOR_INTERFACE.md)
 - [Validation evidence and remaining limits](docs/VALIDATION.md)
 - [Original April 2026 report](docs/3D_Frontier_Detector.pdf) — historical;
   its centroid-goal and direct free-cloud OctoMap claims are superseded above.
 
 ## Research scope
 
-Implemented: geometric detection, clustering, heuristic ranking, candidate
-selection, ROS inputs/outputs, synthetic demonstrations and regression tests.
-Not implemented: SLAM, path planning, obstacle inflation, robot dynamics,
-sensor visibility, articulated-camera control, learned policies, coverage
-metrics, multi-UAV coordination, or flight experiments. These are possible
-AVCE research tasks, not results demonstrated by this repository.
+Implemented: geometric detection, clustering, exposed-face scoring, representative
+positions, full region geometry, map-validity reporting, ROS inputs/outputs,
+scripted and ideal ray-observed demonstrations, and regression tests.
+SLAM and raw-scan integration belong to the upstream map producer. Path planning,
+vehicle clearance, robot dynamics, sensor-aware viewpoint utility and coordination
+belong to AVCE or its supporting components. This package does not claim to
+implement those responsibilities or establish flight performance.
 
 Apache-2.0.

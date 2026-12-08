@@ -1,5 +1,6 @@
 """Deterministic teaching scenes; scripted map snapshots, not sensor simulation."""
 import math
+from .occlusion_scene import make_occlusion_scene
 
 
 def make_scene(scene, size_x, size_y, size_z, resolution, radius):
@@ -9,6 +10,8 @@ def make_scene(scene, size_x, size_y, size_z, resolution, radius):
     'sphere' preserves the original expanding spherical region demonstration.
     All walls are supplied in advance, intentionally idealizing map acquisition.
     """
+    if scene == "occlusion":
+        return make_occlusion_scene(size_x, size_y, size_z, resolution, radius)
     occupied, free = [], []
     split_y = max(2, size_y // 3)
     hall_end = max(2, size_x // 4)
@@ -35,6 +38,8 @@ def make_scene(scene, size_x, size_y, size_z, resolution, radius):
 
 
 def cycle_limit(scene, sx, sy, sz):
+    if scene == "occlusion":
+        return 20.0
     if scene == "branches":
         return (sx - max(2, sx // 4)) / 0.65 + 2.0
     return math.sqrt(sx*sx + sy*sy + sz*sz) + 2.0

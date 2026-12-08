@@ -18,6 +18,7 @@ from sensor_msgs_py import point_cloud2
 from visualization_msgs.msg import Marker, MarkerArray
 
 from ...application import IVoxelGridSource
+from ...application.reports import MapSnapshot
 from ...domain import SparseVoxelGrid
 
 
@@ -115,6 +116,7 @@ class PointCloudVoxelGridSource(IVoxelGridSource):
         self._max_voxels = max_input_voxels
         self._clock = clock
         self._snapshots = {"occupied": None, "free": None}
+        self._errors = {"occupied": None, "free": None}
         self._lock = threading.Lock()
         self.status = "waiting for both map streams"
         latched = input_mode == "markers"
@@ -152,10 +154,12 @@ class PointCloudVoxelGridSource(IVoxelGridSource):
         except (ValueError, AssertionError, TypeError, IndexError, KeyError) as exc:
             with self._lock:
                 self._snapshots[kind] = None
+                self._errors[kind] = str(exc)
             self._node.get_logger().warning(f"Rejected {kind} input: {exc}", throttle_duration_sec=5.0)
             return
         with self._lock:
             self._snapshots[kind] = snapshot
+            self._errors[kind] = None
 
     @staticmethod
     def _read_points(msg):
@@ -168,23 +172,36 @@ class PointCloudVoxelGridSource(IVoxelGridSource):
         return [tuple(row) for row in arr]
 
     def get_latest(self):
+        return self.get_snapshot().grid
+
+    def get_snapshot(self):
         with self._lock:
             occupied, free = self._snapshots["occupied"], self._snapshots["free"]
+            errors = dict(self._errors)
+
+        def report(grid, state, reason=""):
+            self.status = reason or state
+            return MapSnapshot(grid, state, reason,
+                               occupied.stamp_ns if occupied is not None else None,
+                               free.stamp_ns if free is not None else None)
+
+        if any(errors.values()):
+            reason = "; ".join(f"{kind}: {error}" for kind, error in errors.items() if error)
+            return report(None, "invalid", reason)
         if occupied is None or free is None:
-            self.status = "waiting for both valid map streams"
-            return None
+            return report(None, "waiting", "waiting for both valid map streams")
         if self._stale_after and any(self._clock() - s.received_at > self._stale_after
                                      for s in (occupied, free)):
-            self.status = "map input stale; goals withdrawn"
-            return None
+            return report(None, "stale", "map input stale; goals withdrawn")
         if abs(occupied.stamp_ns - free.stamp_ns) > self._max_skew_ns:
-            self.status = "map timestamps do not match; goals withdrawn"
-            return None
-        grid = SparseVoxelGrid(self._resolution, self._origin)
-        grid.add_free_points(free.points)
-        grid.add_occupied_points(occupied.points)
-        self.status = "ready"
-        return grid
+            return report(None, "unsynchronized", "map timestamps do not match; goals withdrawn")
+        try:
+            grid = SparseVoxelGrid(self._resolution, self._origin)
+            grid.add_free_points(free.points)
+            grid.add_occupied_points(occupied.points)
+        except (ValueError, OverflowError) as exc:
+            return report(None, "invalid", f"unable to index voxel centers: {exc}")
+        return report(grid, "ready")
 
     @property
     def frame_id(self):

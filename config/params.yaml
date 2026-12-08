@@ -17,6 +17,7 @@ frontier_detector_3d:
     stale_after_sec: 3.0     # receipt timeout; 0 disables for static maps
     max_stamp_skew_sec: 0.25
     max_input_voxels: 500000 # per input stream, including expanded marker cubes
+    include_voxels: true    # full frontier geometry on /frontiers/data for AVCE
 
 synthetic_scene_publisher:
   ros__parameters:

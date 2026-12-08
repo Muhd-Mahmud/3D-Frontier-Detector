@@ -10,6 +10,7 @@ Run with:
     ros2 launch frontier_detector_3d demo.launch.py
 
 Shows a branching map by default, or an expanding sphere with scene:=sphere.
+Use scene:=occlusion for ray-observed obstacles from prescribed viewpoints.
 Grey walls, blue free cells, colored frontier surfaces and gold candidate goals.
 Use paused:=true to start at a fixed, repeatable snapshot.
 """
@@ -38,7 +39,7 @@ def generate_launch_description() -> LaunchDescription:
     )
 
     scene_arg = DeclareLaunchArgument("scene", default_value="branches",
-                                      choices=["branches", "sphere"])
+                                      choices=["branches", "sphere", "occlusion"])
     paused_arg = DeclareLaunchArgument("paused", default_value="false")
     # Identity transform for convenience; all demo data already uses map.
     static_tf = Node(

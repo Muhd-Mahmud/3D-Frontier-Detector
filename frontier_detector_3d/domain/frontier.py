@@ -24,6 +24,8 @@ class FrontierVoxel:
 
     coord: VoxelCoord
     unknown_neighbor_count: int
+    # Bits 0..5 describe unknown neighbors at +x, -x, +y, -y, +z, -z.
+    unknown_face_mask: int = 0
 
 
 @dataclass(frozen=True)

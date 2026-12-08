@@ -15,3 +15,4 @@ frontier_detector_3d:
     stale_after_sec: 0.0 # OctoMap only republishes on changes; retains static maps
     max_stamp_skew_sec: 0.0 # both arrays must describe the same server update
     max_input_voxels: 500000
+    include_voxels: true

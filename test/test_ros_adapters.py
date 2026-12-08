@@ -212,3 +212,20 @@ def test_static_mode_retains_map_when_timeout_disabled():
     obj._on_free(cloud([(0.1, 0.1, 0.1)]))
     now[0] = 1000.0
     assert len(obj.get_latest()) == 1
+
+
+def test_input_states_and_stamps_are_exposed(source):
+    obj, now, _ = source
+    assert obj.get_snapshot().state == "waiting"
+    obj._on_occupied(cloud(sec=2))
+    obj._on_free(cloud(sec=1))
+    snapshot = obj.get_snapshot()
+    assert snapshot.state == "unsynchronized"
+    assert snapshot.occupied_stamp_ns == 2 * 10**9
+    obj._on_free(cloud(sec=2, frame="wrong"))
+    assert obj.get_snapshot().state == "invalid"
+    assert "wrong" in obj.get_snapshot().reason
+    obj._on_free(cloud(sec=2))
+    assert obj.get_snapshot().valid
+    now[0] = 4.0
+    assert obj.get_snapshot().state == "stale"

@@ -1,16 +1,32 @@
 """Visualize frontier surfaces and publish ranked member-voxel goal candidates."""
+import json
+from uuid import uuid4
+
 from geometry_msgs.msg import Point, Pose, PoseArray, Quaternion
-from std_msgs.msg import ColorRGBA, Header
+from std_msgs.msg import ColorRGBA, Header, String
 from visualization_msgs.msg import Marker, MarkerArray
 
 from ...application import IFrontierPublisher
+from ...application.frontier_data import build_frontier_data
 
 
 class RosFrontierPublisher(IFrontierPublisher):
-    def __init__(self, node, markers_topic="frontiers/markers", goals_topic="frontiers/goals"):
+    def __init__(self, node, markers_topic="frontiers/markers", goals_topic="frontiers/goals",
+                 data_topic="frontiers/data", include_voxels=True):
         self._node = node
         self._marker_pub = node.create_publisher(MarkerArray, markers_topic, 10)
         self._goal_pub = node.create_publisher(PoseArray, goals_topic, 10)
+        self._data_pub = node.create_publisher(String, data_topic, 1)
+        self._session_id = uuid4().hex
+        self._sequence = 0
+        self._include_voxels = include_voxels
+
+    def publish_report(self, report, frame_id):
+        self._sequence += 1
+        data = build_frontier_data(report, frame_id, self._session_id, self._sequence,
+                                   self._node.get_clock().now().nanoseconds, self._include_voxels)
+        self._data_pub.publish(String(data=json.dumps(data, allow_nan=False, separators=(",", ":"))))
+        self.publish(report.result, frame_id)
 
     def publish(self, result, frame_id):
         header = Header(stamp=self._node.get_clock().now().to_msg(), frame_id=frame_id)

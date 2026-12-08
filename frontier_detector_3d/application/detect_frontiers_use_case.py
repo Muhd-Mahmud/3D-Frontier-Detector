@@ -9,6 +9,7 @@ from typing import Optional
 
 from ..domain import FrontierDetectionResult, FrontierDetector
 from .ports import IFrontierPublisher, IVoxelGridSource
+from .reports import FrontierReport
 
 
 class DetectFrontiersUseCase:
@@ -27,11 +28,12 @@ class DetectFrontiersUseCase:
         self._frame_id = frame_id
 
     def execute(self) -> Optional[FrontierDetectionResult]:
-        grid = self._source.get_latest()
-        if grid is None:
+        snapshot = self._source.get_snapshot()
+        if not snapshot.valid:
             # Lost/invalid input must withdraw old goals and RViz markers.
-            self._publisher.publish(FrontierDetectionResult(), frame_id=self._frame_id)
+            self._publisher.publish_report(
+                FrontierReport(FrontierDetectionResult(), snapshot), frame_id=self._frame_id)
             return None
-        result = self._detector.detect(grid)
-        self._publisher.publish(result, frame_id=self._frame_id)
+        result = self._detector.detect(snapshot.grid)
+        self._publisher.publish_report(FrontierReport(result, snapshot), frame_id=self._frame_id)
         return result
